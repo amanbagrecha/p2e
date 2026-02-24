@@ -215,10 +215,17 @@ def p2e_and_blend_torch(
     # Grid generation (cached)
     # -------------------------
     if cache_key not in p2e_and_blend_torch._grid_cache:
+        # Compute grid on CPU for deterministic results. CUDA matmul
+        # (xyz @ R) is non-deterministic; near the nadir where z_cam is
+        # close to zero, the division x_cam/z_cam amplifies tiny
+        # floating-point variations causing random blurriness/artifacts.
+        # The grid is moved to the target device after computation.
+        grid_device = torch.device("cpu")
+
         # Create equirectangular coordinate grid
         eq_y, eq_x = torch.meshgrid(
-            torch.arange(h_eq, device=device, dtype=torch.float32),
-            torch.arange(w_eq, device=device, dtype=torch.float32),
+            torch.arange(h_eq, device=grid_device, dtype=torch.float32),
+            torch.arange(w_eq, device=grid_device, dtype=torch.float32),
             indexing="ij",
         )
 
@@ -234,17 +241,17 @@ def p2e_and_blend_torch(
 
         # Rotation angles
         u = torch.deg2rad(
-            torch.tensor(float(u_deg), device=device, dtype=torch.float32)
+            torch.tensor(float(u_deg), device=grid_device, dtype=torch.float32)
         )
         v = torch.deg2rad(
-            torch.tensor(float(-v_deg), device=device, dtype=torch.float32)
+            torch.tensor(float(-v_deg), device=grid_device, dtype=torch.float32)
         )
 
         cu, su = torch.cos(u), torch.sin(u)
         cv, sv = torch.cos(v), torch.sin(v)
 
-        z0 = torch.tensor(0.0, device=device, dtype=torch.float32)
-        o1 = torch.tensor(1.0, device=device, dtype=torch.float32)
+        z0 = torch.tensor(0.0, device=grid_device, dtype=torch.float32)
+        o1 = torch.tensor(1.0, device=grid_device, dtype=torch.float32)
 
         # Rotation matrices
         Ry = torch.stack(
@@ -265,7 +272,7 @@ def p2e_and_blend_torch(
             dim=0,
         )
 
-        # Apply rotation
+        # Apply rotation (deterministic on CPU)
         R = Ry @ Rx
         xyz_cam = xyz @ R
 
@@ -279,10 +286,10 @@ def p2e_and_blend_torch(
 
         # FOV calculations
         tan_h = torch.tan(
-            torch.deg2rad(torch.tensor(fov_w, device=device, dtype=torch.float32)) / 2.0
+            torch.deg2rad(torch.tensor(fov_w, device=grid_device, dtype=torch.float32)) / 2.0
         )
         tan_v = torch.tan(
-            torch.deg2rad(torch.tensor(fov_h, device=device, dtype=torch.float32)) / 2.0
+            torch.deg2rad(torch.tensor(fov_h, device=grid_device, dtype=torch.float32)) / 2.0
         )
 
         # Check if within FOV
@@ -300,11 +307,11 @@ def p2e_and_blend_torch(
         grid_x = (map_x / (w_p - 1.0)) * 2.0 - 1.0
         grid_y = (map_y / (h_p - 1.0)) * 2.0 - 1.0
 
-        # Create grid [1, H, W, 2]
-        grid = torch.stack([grid_x, grid_y], dim=-1).unsqueeze(0)
+        # Create grid [1, H, W, 2] and move to target device
+        grid = torch.stack([grid_x, grid_y], dim=-1).unsqueeze(0).to(device)
 
-        # Create mask (HW, uint8 with values 0 or 255)
-        mask_t = in_fov.to(torch.uint8) * 255
+        # Create mask (HW, uint8 with values 0 or 255) and move to target device
+        mask_t = (in_fov.to(torch.uint8) * 255).to(device)
 
         # Store in cache
         p2e_and_blend_torch._grid_cache[cache_key] = (grid, mask_t)
